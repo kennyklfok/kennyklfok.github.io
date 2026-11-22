@@ -7,32 +7,14 @@
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const motion = !reduced;
 
-  // Fit twelve clipped lead cells and a rhythm strip into the existing canvas.
-  const ecg = document.querySelector(".hero-ecg");
-  if (ecg) {
-    const make = (tag, attributes) => {
-      const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-      Object.entries(attributes).forEach(([key, value]) => node.setAttribute(key, value));
-      return node;
-    };
-    ecg.querySelector(":scope > .ecg-strip")?.remove();
-    ecg.setAttribute("aria-label", "Illustrative animated twelve-lead ECG with a Lead II rhythm strip");
-    const leads = [["I", .48], ["aVR", -.55], ["V1", -.4], ["V4", 1.05], ["II", .85], ["aVL", .32], ["V2", -.2], ["V5", .9], ["III", .37], ["aVF", .62], ["V3", .65], ["V6", .7]];
-    const draw = (name, gain, x, y, width) => {
-      const cell = make("svg", { x, y, width, height: 106, viewBox: `0 0 ${width} 106`, overflow: "hidden" });
-      const trace = make("g", { transform: `translate(0 ${62 - 300 * gain * .34}) scale(.5 ${gain * .34})` });
-      const strip = make("g", { class: "ecg-strip" });
-      for (let i = 0; i < 3; i++) strip.append(make("use", { href: "#sinus-beats", x: i * 960 }));
-      trace.append(strip);
-      cell.append(trace);
-      const label = make("text", { x: 8, y: 16, fill: "currentColor", "font-size": 16, "font-family": "monospace" });
-      label.textContent = name;
-      cell.append(label);
-      ecg.append(cell);
-    };
-    leads.forEach(([name, gain], i) => draw(name, gain, (i % 4) * 232 + 16, Math.floor(i / 4) * 112 + 92, 224));
-    draw("II", .85, 16, 436, 928);
+  const signal = document.querySelector(".signal-art");
+  if ("IntersectionObserver" in window) {
+    const visibility = new IntersectionObserver(([entry]) => {
+      signal.classList.toggle("offscreen", !entry.isIntersecting);
+    });
+    visibility.observe(signal);
   }
+
   const readStored = (key) => {
     try { return localStorage.getItem(key); } catch (_) { return null; }
   };
@@ -102,9 +84,14 @@
   const cards = Array.from(track.querySelectorAll(".project-card"));
   const pagination = document.querySelector(".project-pagination");
   const counter = document.querySelector(".project-counter");
-  let current = 0;
+  let current = -1;
+  let destination = null;
+  let stops = [];
+  let maxScroll = 0;
+  let trackWidth = 0;
   const projectName = (card) => card.querySelector("h3").textContent.trim();
   const markCurrent = (index) => {
+    if (current === index) return;
     current = index;
     counter.textContent = `${String(index + 1).padStart(2, "0")} / ${String(cards.length).padStart(2, "0")}`;
     pagination.querySelectorAll("button").forEach((button, i) => {
@@ -112,17 +99,18 @@
       else button.removeAttribute("aria-current");
     });
   };
-  const projectScrollLeft = (index) => {
-    const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
-    if (index === cards.length - 1) return maxScroll;
-    const padding = parseFloat(getComputedStyle(track).paddingLeft);
-    const left = cards[index].getBoundingClientRect().left - track.getBoundingClientRect().left + track.scrollLeft - padding;
-    return Math.max(0, Math.min(left, maxScroll));
+  const measureTrack = () => {
+    trackWidth = track.clientWidth;
+    maxScroll = Math.max(0, track.scrollWidth - trackWidth);
+    const origin = cards[0].getBoundingClientRect().left;
+    stops = cards.map((card, i) => i === cards.length - 1 ? maxScroll :
+      Math.min(maxScroll, card.getBoundingClientRect().left - origin));
   };
   const goToProject = (index) => {
     const next = (index + cards.length) % cards.length;
-    track.scrollTo({ left: projectScrollLeft(next), behavior: reduced ? "instant" : "smooth" });
+    destination = next;
     markCurrent(next);
+    track.scrollTo({ left: stops[next], behavior: reduced ? "instant" : "smooth" });
   };
   cards.forEach((card, index) => {
     card.classList.remove("reveal");
@@ -148,12 +136,13 @@
   });
   // Translate vertical wheel input locally; release page scrolling at either end.
   track.addEventListener("pointerdown", (event) => {
+    destination = null;
     if (event.pointerType === "touch") track.style.removeProperty("scroll-snap-type");
   }, { passive: true });
   track.addEventListener("wheel", (event) => {
+    destination = null;
     if (event.ctrlKey || event.metaKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
-    const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
-    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? track.clientWidth : 1);
+    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? trackWidth : 1);
     if (!maxScroll || !delta || (delta < 0 && track.scrollLeft <= 1) || (delta > 0 && track.scrollLeft >= maxScroll - 1)) return;
     if (!event.cancelable) return;
     event.preventDefault();
@@ -166,24 +155,26 @@
     if (scrollFrame) return;
     scrollFrame = true;
     requestAnimationFrame(() => {
-      const origin = track.getBoundingClientRect().left + parseFloat(getComputedStyle(track).paddingLeft);
-      let closest = 0;
-      cards.forEach((card, index) => {
-        if (Math.abs(card.getBoundingClientRect().left - origin) < Math.abs(cards[closest].getBoundingClientRect().left - origin)) closest = index;
-      });
-      // At the end, the last card sits against the right gutter, not the left.
-      const maxScroll = track.scrollWidth - track.clientWidth;
-      if (maxScroll > 0 && track.scrollLeft >= maxScroll - 2) closest = cards.length - 1;
-      markCurrent(closest);
       scrollFrame = false;
+      const left = track.scrollLeft;
+      if (destination !== null) {
+        if (Math.abs(left - stops[destination]) <= 1) destination = null;
+        return;
+      }
+      const closest = stops.reduce((best, stop, i) =>
+        Math.abs(stop - left) < Math.abs(stops[best] - left) ? i : best, 0);
+      markCurrent(maxScroll > 0 && left >= maxScroll - 2 ? cards.length - 1 : closest);
     });
   }, { passive: true });
   track.addEventListener("focusin", (event) => {
     const card = event.target.closest(".project-card");
     if (card) goToProject(cards.indexOf(card));
   });
+  measureTrack();
   window.addEventListener("resize", () => {
-    track.scrollLeft = projectScrollLeft(current);
+    measureTrack();
+    destination = null;
+    track.scrollLeft = stops[current];
   });
   markCurrent(0);
   docEl.classList.add("gallery-ready");
@@ -192,16 +183,6 @@
   const reveals = document.querySelectorAll(".reveal");
 
   if (motion && "IntersectionObserver" in window) {
-    // Stagger siblings that share a parent so grids cascade gently.
-    const groups = new Map();
-    reveals.forEach((el) => {
-      const parent = el.parentElement;
-      if (!groups.has(parent)) groups.set(parent, 0);
-      const i = groups.get(parent);
-      el.style.setProperty("--reveal-delay", Math.min(i * 90, 360) + "ms");
-      groups.set(parent, i + 1);
-    });
-
     const observer = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
